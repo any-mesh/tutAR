@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TutAR Viewer</string>
+    <string name="add_model">Add model</string>
+    <string name="empty_hint">Tap “Add model” to place a 3D model here</string>
+    <string name="load_failed">Couldn’t load this model</string>
+    <string name="interaction_start">Rotate and zoom %1$s</string>
+    <string name="interaction_stop">Stop rotating and zooming %1$s</string>
+    <string name="labels_show">Show labels on %1$s</string>
+    <string name="labels_hide">Hide labels on %1$s</string>
+    <string name="close_model">Close %1$s</string>
+    <string name="model_bulb">Light bulb</string>
+    <string name="model_flagella">Flagellum</string>
+    <string name="model_lungs">Lungs</string>
+    <string name="model_microscope">Microscope</string>
+    <string name="model_solar_system">Solar system</string>
+</resources>
