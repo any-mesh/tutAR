@@ -66,7 +66,6 @@ To profile on a device, record a Perfetto trace with app tracing on for `com.tut
 - Android 15 (API 35) emulator, 1080 x 2400, 2 GB RAM
 - Android 7.0 (API 24) emulator, 720 x 1280, 1.5 GB RAM
 
-Not yet tested on a physical device.
 
 ## Build
 
