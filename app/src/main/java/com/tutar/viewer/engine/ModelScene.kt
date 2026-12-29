@@ -7,6 +7,7 @@ import com.google.android.filament.Camera
 import com.google.android.filament.EntityManager
 import com.google.android.filament.Renderer
 import com.google.android.filament.SwapChain
+import com.google.android.filament.SwapChainFlags
 import com.google.android.filament.View
 import com.google.android.filament.Viewport
 import com.google.android.filament.gltfio.FilamentAsset
@@ -54,6 +55,7 @@ class ModelScene(
 
     private var surface: Surface? = null
     private var swapChain: SwapChain? = null
+    private var aspect = 1.0
 
     // Reused every frame.
     private val rootTransform = FloatArray(16)
@@ -68,6 +70,8 @@ class ModelScene(
 
         view.scene = scene
         view.camera = camera
+        // The container draws the tray colour; the model is composited over it.
+        view.blendMode = View.BlendMode.TRANSLUCENT
         // Keep the pipeline to colour pass, tone mapping and FXAA.
         view.setShadowingEnabled(false)
         view.colorGrading = host.colorGrading
@@ -77,7 +81,7 @@ class ModelScene(
 
         renderer.clearOptions = Renderer.ClearOptions().apply {
             clear = true
-            clearColor = BACKGROUND
+            clearColor = doubleArrayOf(0.0, 0.0, 0.0, 0.0)
         }
         camera.setExposure(16f, 1f / 125f, 100f)
     }
@@ -114,8 +118,9 @@ class ModelScene(
         // An EGL surface keeps the size it was created with, so a new size needs a new swap chain.
         clearSurface()
         val surface = Surface(texture).also { this.surface = it }
-        swapChain = engine.createSwapChain(surface)
+        swapChain = engine.createSwapChain(surface, SwapChainFlags.CONFIG_TRANSPARENT)
         view.viewport = Viewport(0, 0, width, height)
+        aspect = width.toDouble() / height
         invalidate()
     }
 
@@ -171,10 +176,10 @@ class ModelScene(
         val transforms = engine.transformManager
         transforms.setTransform(transforms.getInstance(asset.root), rootTransform)
 
-        val distance = orbit.cameraDistance(radius, FIELD_OF_VIEW)
+        val distance = orbit.cameraDistance(radius, FIELD_OF_VIEW, aspect)
         camera.lookAt(0.0, 0.0, distance, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
         val near = (distance - radius * 1.1).coerceAtLeast(radius * 0.02)
-        camera.setProjection(FIELD_OF_VIEW, 1.0, near, distance + radius * 1.1, Camera.Fov.VERTICAL)
+        camera.setProjection(FIELD_OF_VIEW, aspect, near, distance + radius * 1.1, Camera.Fov.VERTICAL)
     }
 
     private fun findLabels(asset: FilamentAsset) {
@@ -210,7 +215,5 @@ class ModelScene(
 
     private companion object {
         const val FIELD_OF_VIEW = 35.0
-        /** Linear colour. Mid-tone, because the models contain both black text and clear glass. */
-        val BACKGROUND = doubleArrayOf(0.30, 0.35, 0.42, 1.0)
     }
 }

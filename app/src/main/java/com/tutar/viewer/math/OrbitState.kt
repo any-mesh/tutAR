@@ -1,6 +1,8 @@
 package com.tutar.viewer.math
 
 import kotlin.math.PI
+import kotlin.math.atan
+import kotlin.math.tan
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -12,6 +14,9 @@ class OrbitState {
         private set
     var zoom = 1f
         private set
+
+    /** Extra scale independent of the user's zoom, used to make room for labels. */
+    var fit = 1f
 
     /** Drag distances are fractions of the view, so rotation feels the same at every size. */
     fun rotate(dxFraction: Float, dyFraction: Float) {
@@ -27,11 +32,18 @@ class OrbitState {
         yaw = other.yaw
         pitch = other.pitch
         zoom = other.zoom
+        fit = other.fit
     }
 
-    /** At zoom 1 the bounding sphere just fits, so nothing is cut off at any angle. */
-    fun cameraDistance(radius: Float, fovDegrees: Double): Double =
-        radius / sin(Math.toRadians(fovDegrees / 2)) / zoom
+    /**
+     * At zoom 1 the bounding sphere just fits the narrower side of the view, so nothing is cut off
+     * at any angle. [aspect] is width over height and [fovDegrees] is the vertical field of view.
+     */
+    fun cameraDistance(radius: Float, fovDegrees: Double, aspect: Double): Double {
+        val halfHeight = Math.toRadians(fovDegrees / 2)
+        val halfWidth = atan(tan(halfHeight) * aspect)
+        return radius / sin(minOf(halfHeight, halfWidth)) / (zoom * fit)
+    }
 
     /** Column-major: pitch * yaw * translate(-center). */
     fun writeModelMatrix(center: FloatArray, out: FloatArray) {
@@ -50,7 +62,7 @@ class OrbitState {
 
     companion object {
         const val MIN_ZOOM = 0.5f
-        const val MAX_ZOOM = 6f
+        const val MAX_ZOOM = 3f
         const val MAX_PITCH = 1.5f
         private const val INITIAL_PITCH = 0.2f
         private const val RADIANS_PER_VIEW = 3.5f

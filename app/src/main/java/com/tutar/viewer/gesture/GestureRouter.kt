@@ -30,10 +30,11 @@ class GestureRouter {
 
     val isActive get() = target != null
 
-    fun begin(target: GestureTarget) {
+    /** [mode] is the target's mode as it was when the first finger landed. */
+    fun begin(target: GestureTarget, mode: Mode = target.mode) {
         end()
         this.target = target
-        mode = target.mode
+        this.mode = mode
         pointers = 0
     }
 

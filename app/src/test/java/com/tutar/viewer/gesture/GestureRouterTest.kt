@@ -79,4 +79,13 @@ class GestureRouterTest {
         assertEquals(listOf("end"), target.calls)
         assertFalse(router.isActive)
     }
+
+    @Test
+    fun `the mode read at the first touch holds even if the toggle changes`() {
+        val target = FakeTarget(Mode.INTERACTION)
+        router.begin(target, Mode.NORMAL)
+        router.onPointersChanged(1, 0f, 0f)
+        router.onMove(10f, 5f)
+        assertEquals(listOf("move 10.0 5.0"), target.calls)
+    }
 }

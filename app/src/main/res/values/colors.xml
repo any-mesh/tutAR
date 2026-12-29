@@ -1,11 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="canvas">#12161D</color>
-    <color name="card">#1F2630</color>
-    <color name="card_border">#3A4554</color>
-    <color name="accent">#FFB74D</color>
-    <color name="on_accent">#1B1303</color>
-    <color name="text">#F2F5F8</color>
-    <color name="text_muted">#9AA7B6</color>
-    <color name="label_background">#E60B0F14</color>
+    <color name="mat">#17504A</color>
+    <color name="mat_line">#226058</color>
+    <color name="on_mat_soft">#D3E5E0</color>
+    <color name="tray">#EDF3F0</color>
+    <color name="tray_bar">#D5E2DD</color>
+    <!-- Only for the frame and bar of a container in interaction mode. -->
+    <color name="active">#FFB71B</color>
+    <color name="ink">#0E2B28</color>
+    <color name="ink_soft">#3C5753</color>
+    <color name="disabled">#6F8682</color>
+    <color name="error">#A5321A</color>
+    <color name="white">#FFFFFF</color>
 </resources>

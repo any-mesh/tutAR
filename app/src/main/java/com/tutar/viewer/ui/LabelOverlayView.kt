@@ -7,27 +7,40 @@ import android.util.TypedValue
 import android.view.View
 import com.tutar.viewer.R
 import com.tutar.viewer.math.LabelLayout
+import kotlin.math.max
+import kotlin.math.min
 
 /** Draws part labels and their connector lines over the 3D view. Drawing allocates nothing. */
 class LabelOverlayView(context: Context) : View(context) {
 
+    private val density = resources.displayMetrics.density
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = context.getColor(R.color.text)
-        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 10f, resources.displayMetrics)
+        color = context.getColor(R.color.white)
+        typeface = Fonts.of(context).label
+        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 13f, resources.displayMetrics)
     }
-    private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = context.getColor(R.color.label_background) }
+    private val tagPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = context.getColor(R.color.ink) }
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = context.getColor(R.color.accent)
-        strokeWidth = resources.displayMetrics.density * 1.25f
+        color = context.getColor(R.color.ink)
+        style = Paint.Style.STROKE
+        strokeWidth = 1.5f * density
     }
-    private val padding = dp(4).toFloat()
-    private val boxHeight = textPaint.fontMetrics.run { descent - ascent } + dp(2)
-    private val baseline = dp(1) - textPaint.fontMetrics.ascent
-    private val dotRadius = dp(2).toFloat()
-    private val corner = dp(3).toFloat()
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = context.getColor(R.color.white) }
+
+    private val padding = 6 * density
+    private val tagHeight = max(22 * density, textPaint.fontMetrics.run { descent - ascent })
+    private val baseline = textPaint.fontMetrics.run { (tagHeight - ascent - descent) / 2 }
+    private val dotRadius = 3.5f * density
+    private val corner = 4 * density
+    private val margin = 6 * density
+    private val ellipsisWidth = textPaint.measureText(ELLIPSIS)
 
     private var texts: Array<String> = emptyArray()
-    private var boxWidths = FloatArray(0)
+    private var textWidths = FloatArray(0)
+    private var tagWidths = FloatArray(0)
+
+    /** Characters of each label that fit; less than the full length when the view is narrow. */
+    private var lengths = IntArray(0)
     private var fractions = FloatArray(0)
     private var pixels = FloatArray(0)
     private var layout: LabelLayout? = null
@@ -42,11 +55,30 @@ class LabelOverlayView(context: Context) : View(context) {
 
     fun setLabels(labels: List<String>) {
         texts = labels.toTypedArray()
-        boxWidths = FloatArray(texts.size) { textPaint.measureText(texts[it]) + 2 * padding }
+        textWidths = FloatArray(texts.size) { textPaint.measureText(texts[it]) }
+        tagWidths = FloatArray(texts.size)
+        lengths = IntArray(texts.size)
         fractions = FloatArray(texts.size * 2)
         pixels = FloatArray(texts.size * 2)
-        layout = LabelLayout(boxWidths, boxHeight, connector = dp(14).toFloat(), gap = dp(1).toFloat())
+        layout = LabelLayout(texts.size, tagHeight, 27 * density, 14 * density, margin)
         frames = LabelFrameQueue(texts.size * 2)
+        fitTags()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = fitTags()
+
+    /** Keeps each tag within its half of the view, so the two columns cannot collide. */
+    private fun fitTags() {
+        val widest = width / 2f - margin - density
+        for (i in texts.indices) {
+            tagWidths[i] = min(textWidths[i] + 2 * padding, max(widest, 0f))
+            lengths[i] = if (textWidths[i] + 2 * padding <= widest) {
+                texts[i].length
+            } else {
+                val room = max(widest - 2 * padding - ellipsisWidth, 0f)
+                textPaint.breakText(texts[i], true, room, null)
+            }
+        }
     }
 
     /**
@@ -76,29 +108,40 @@ class LabelOverlayView(context: Context) : View(context) {
             pixels[i * 2] = fractions[i * 2] * width
             pixels[i * 2 + 1] = fractions[i * 2 + 1] * height
         }
-        layout.arrange(pixels, width.toFloat(), height.toFloat())
+        layout.arrange(pixels, tagWidths, width.toFloat(), height.toFloat())
 
-        // Lines first, so they never cross over text.
+        // Lines first, then dots, then tags, so nothing is drawn across text.
         for (i in texts.indices) if (layout.visible[i]) drawConnector(canvas, layout, i)
-        for (i in texts.indices) if (layout.visible[i]) drawLabel(canvas, layout, i)
+        for (i in texts.indices) if (layout.visible[i]) drawDot(canvas, i)
+        for (i in texts.indices) if (layout.visible[i]) drawTag(canvas, layout, i)
     }
 
     private fun drawConnector(canvas: Canvas, layout: LabelLayout, i: Int) {
         val x = pixels[i * 2]
-        val y = pixels[i * 2 + 1]
-        val endX = if (layout.onRight[i]) layout.left[i] else layout.left[i] + boxWidths[i]
-        canvas.drawLine(x, y, endX, layout.top[i] + boxHeight / 2, linePaint)
-        canvas.drawCircle(x, y, dotRadius, linePaint)
+        val endX = x.coerceIn(layout.left[i], layout.left[i] + tagWidths[i])
+        canvas.drawLine(x, pixels[i * 2 + 1], endX, layout.top[i] + tagHeight / 2, linePaint)
     }
 
-    private fun drawLabel(canvas: Canvas, layout: LabelLayout, i: Int) {
+    private fun drawDot(canvas: Canvas, i: Int) {
+        canvas.drawCircle(pixels[i * 2], pixels[i * 2 + 1], dotRadius, dotPaint)
+        canvas.drawCircle(pixels[i * 2], pixels[i * 2 + 1], dotRadius, linePaint)
+    }
+
+    private fun drawTag(canvas: Canvas, layout: LabelLayout, i: Int) {
         val left = layout.left[i]
         val top = layout.top[i]
-        canvas.drawRoundRect(left, top, left + boxWidths[i], top + boxHeight, corner, corner, boxPaint)
-        canvas.drawText(texts[i], left + padding, top + baseline, textPaint)
+        canvas.drawRoundRect(left, top, left + tagWidths[i], top + tagHeight, corner, corner, tagPaint)
+        val text = texts[i]
+        val x = left + padding
+        canvas.drawText(text, 0, lengths[i], x, top + baseline, textPaint)
+        if (lengths[i] < text.length) {
+            val end = x + textPaint.measureText(text, 0, lengths[i])
+            canvas.drawText(ELLIPSIS, end, top + baseline, textPaint)
+        }
     }
 
     private companion object {
         const val SETTLE_MILLIS = 120L
+        const val ELLIPSIS = "…"
     }
 }

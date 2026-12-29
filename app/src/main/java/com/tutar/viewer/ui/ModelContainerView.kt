@@ -5,28 +5,33 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.SurfaceTexture
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.TextureView
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ProgressBar
-import android.widget.TextView
+import com.tutar.viewer.ModelCatalog
 import com.tutar.viewer.R
 import com.tutar.viewer.engine.ModelScene
 import com.tutar.viewer.engine.RenderThread
 import com.tutar.viewer.engine.SceneController
 import com.tutar.viewer.gesture.GestureTarget
 import com.tutar.viewer.gesture.Mode
+import com.tutar.viewer.math.BoxSize
 import com.tutar.viewer.math.ContainerBounds
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * A model on the canvas: a fixed-height toolbar with three buttons above a square 3D area.
+ * A model on the canvas: title on top, the 3D area, and a button bar along the bottom.
  *
  * Moving only changes the view's translation. The TextureView is laid out at the render resolution
  * and scaled to fill the 3D area, so while pinching the last image is simply stretched; it is
@@ -35,9 +40,8 @@ import kotlin.math.roundToInt
 @SuppressLint("ViewConstructor")
 class ModelContainerView(
     context: Context,
-    private val title: String,
+    val model: ModelCatalog,
     private val renderThread: RenderThread,
-    assetPath: String,
 ) : FrameLayout(context), GestureTarget, TextureView.SurfaceTextureListener, ModelScene.Listener {
 
     var onClose: () -> Unit = {}
@@ -45,114 +49,147 @@ class ModelContainerView(
     override var mode = Mode.NORMAL
         private set
 
-    /** Side of the square 3D area, in pixels. */
-    var contentSize = 0f
+    /** Outer size in pixels, kept here because it is needed before the next layout pass. */
+    var boxWidth = 0f
+        private set
+    var boxHeight = 0f
         private set
 
+    private val name = context.getString(model.title)
+    private val edge = (OUTLINE_DP * resources.displayMetrics.density).toInt() +
+        (FRAME_DP * resources.displayMetrics.density).roundToInt()
+    private val fonts = Fonts.of(context)
     private val controller = SceneController(renderThread)
     private val textureView = TextureView(context)
     private val labels = LabelOverlayView(context).apply { visibility = GONE }
-    private val spinner = ProgressBar(context)
-    private val card = GradientDrawable().apply { setColor(context.getColor(R.color.card)) }
+    private val viewport = FrameLayout(context)
+    private val frameStroke = GradientDrawable()
+    private val hint = text(context, 13f, fonts.medium, R.color.ink_soft)
+    private val status = LinearLayout(context)
     private lateinit var bounds: ContainerBounds
     private var relativeX = 0f
     private var relativeY = 0f
-    private var renderSize = 0
+    private var renderWidth = 0
+    private var renderHeight = 0
+    private var ready = false
     private var closed = false
 
-    private val interactionButton = toolbarButton(R.drawable.ic_rotate) { toggleInteraction() }
-    private val labelButton = toolbarButton(R.drawable.ic_label) { toggleLabels() }
-    private val closeButton = toolbarButton(R.drawable.ic_close) { onClose() }
+    private val interactionButton = toolbarButton(R.drawable.ic_rotate, toggle = true) { toggleInteraction() }
+    private val labelButton = toolbarButton(R.drawable.ic_label, toggle = true) { toggleLabels() }
+    private val closeButton = toolbarButton(R.drawable.ic_close, toggle = false) { onClose() }
+    private val bar = LinearLayout(context)
 
     init {
-        background = card
+        background = roundedBox(context.getColor(R.color.tray), dp(RADIUS_DP))
+        foreground = frameDrawable()
         isClickable = false
-        textureView.isOpaque = true
+
+        textureView.isOpaque = false
         textureView.surfaceTextureListener = this
-        // Hidden until the first frame, so the card shows through instead of black.
-        textureView.alpha = 0f
-
-        val inset = dp(BORDER_DP)
-        val content = FrameLayout(context).apply {
-            addView(textureView, LayoutParams(0, 0))
-            addView(labels)
-            addView(spinner, LayoutParams(dp(36), dp(36), Gravity.CENTER))
-        }
-        addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply {
-            setMargins(inset, dp(TOOLBAR_DP), inset, 2 * inset)
+        viewport.addView(textureView, LayoutParams(0, 0))
+        viewport.addView(labels)
+        addView(viewport, LayoutParams(MATCH, MATCH).apply {
+            setMargins(edge, edge + dp(TITLE_DP), edge, edge + dp(BAR_DP))
         })
-        addView(LinearLayout(context).apply {
-            gravity = Gravity.CENTER
-            addView(interactionButton)
-            addView(labelButton)
-            addView(closeButton)
-        }, LayoutParams(LayoutParams.MATCH_PARENT, dp(TOOLBAR_DP)))
 
+        val title = text(context, 14f, fonts.semiBold).apply {
+            text = name
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        hint.setText(R.string.interaction_hint)
+        hint.maxLines = 1
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(title)
+            addView(hint)
+        }, LayoutParams(MATCH, WRAP).apply { setMargins(dp(12), dp(10), dp(12), 0) })
+
+        status.orientation = LinearLayout.VERTICAL
+        status.gravity = Gravity.CENTER_VERTICAL
+        addView(status, LayoutParams(MATCH, MATCH).apply {
+            setMargins(dp(14), edge + dp(TITLE_DP), dp(14), edge + dp(BAR_DP))
+        })
+        showLoading()
+
+        bar.addView(interactionButton)
+        bar.addView(labelButton)
+        bar.addView(View(context), LinearLayout.LayoutParams(0, 0, 1f))
+        bar.addView(closeButton)
+        addView(bar, LayoutParams(MATCH, dp(BAR_DP), Gravity.BOTTOM).apply { setMargins(edge, 0, edge, edge) })
+
+        interactionButton.contentDescription = context.getString(R.string.rotate_and_zoom)
+        labelButton.contentDescription = context.getString(R.string.part_labels)
+        closeButton.contentDescription = context.getString(R.string.close_model, name)
         updateButtons()
-        renderThread.open(assetPath, controller, this)
+        renderThread.open(model.assetPath, controller, this)
     }
 
     // --- Placement ---
 
-    fun place(bounds: ContainerBounds, x: Float, y: Float, size: Float) {
+    fun place(bounds: ContainerBounds, x: Float, y: Float, size: BoxSize) {
         this.bounds = bounds
-        setContentSize(bounds.clampSize(size))
-        translationX = bounds.clampX(x, contentSize)
-        translationY = bounds.clampY(y, contentSize)
+        setBoxSize(size)
+        translationX = bounds.clampX(x, boxWidth)
+        translationY = bounds.clampY(y, boxHeight)
         applyRenderSize()
     }
 
     /** Remembers where the container is relative to the canvas, just before the canvas changes size. */
     fun rememberPosition() {
-        relativeX = bounds.relativeX(translationX, contentSize)
-        relativeY = bounds.relativeY(translationY, contentSize)
+        relativeX = bounds.relativeX(translationX, boxWidth)
+        relativeY = bounds.relativeY(translationY, boxHeight)
     }
 
     /** Moves to the same relative position, so containers do not pile up when the device turns. */
     fun restorePosition() {
-        setContentSize(bounds.clampSize(contentSize))
-        translationX = bounds.absoluteX(relativeX, contentSize)
-        translationY = bounds.absoluteY(relativeY, contentSize)
+        setBoxSize(bounds.resize(boxWidth, boxHeight, 1f))
+        translationX = bounds.absoluteX(relativeX, boxWidth)
+        translationY = bounds.absoluteY(relativeY, boxHeight)
         applyRenderSize()
     }
 
-    private fun setContentSize(size: Float) {
-        contentSize = size
-        applyContentSize()
-    }
-
-    private fun applyContentSize() {
-        val width = contentSize.roundToInt()
-        val height = width + dp(TOOLBAR_DP)
+    private fun setBoxSize(size: BoxSize) {
+        boxWidth = size.width
+        boxHeight = size.height
+        val width = size.width.roundToInt()
+        val height = size.height.roundToInt()
         val params = layoutParams
         if (params == null) {
             layoutParams = LayoutParams(width, height)
-        } else if (params.width != width) {
+        } else if (params.width != width || params.height != height) {
             params.width = width
             params.height = height
             requestLayout()
         }
+        updateHint()
     }
+
+    private fun viewportWidth() = boxWidth.roundToInt() - 2 * edge
+
+    private fun viewportHeight() = boxHeight.roundToInt() - 2 * edge - dp(TITLE_DP) - dp(BAR_DP)
 
     // --- Gestures ---
 
     override fun moveBy(dx: Float, dy: Float) {
-        translationX = bounds.clampX(translationX + dx, contentSize)
-        translationY = bounds.clampY(translationY + dy, contentSize)
+        translationX = bounds.clampX(translationX + dx, boxWidth)
+        translationY = bounds.clampY(translationY + dy, boxHeight)
     }
 
     override fun resizeBy(factor: Float) {
-        val old = contentSize
-        val new = bounds.clampSize(old * factor)
+        val oldWidth = boxWidth
+        val oldHeight = boxHeight
+        setBoxSize(bounds.resize(oldWidth, oldHeight, factor))
         // Grow and shrink around the centre.
-        contentSize = new
-        applyContentSize()
-        translationX = bounds.clampX(translationX + (old - new) / 2, new)
-        translationY = bounds.clampY(translationY + (old - new) / 2, new)
+        translationX = bounds.clampX(translationX + (oldWidth - boxWidth) / 2, boxWidth)
+        translationY = bounds.clampY(translationY + (oldHeight - boxHeight) / 2, boxHeight)
         stretchImage()
     }
 
-    override fun rotateBy(dx: Float, dy: Float) = controller.rotate(dx / contentSize, dy / contentSize)
+    override fun rotateBy(dx: Float, dy: Float) {
+        val side = min(viewportWidth(), viewportHeight()).toFloat()
+        controller.rotate(dx / side, dy / side)
+    }
 
     override fun zoomBy(factor: Float) = controller.zoom(factor)
 
@@ -163,38 +200,109 @@ class ModelContainerView(
     private fun toggleInteraction() {
         mode = if (mode == Mode.NORMAL) Mode.INTERACTION else Mode.NORMAL
         updateButtons()
+        updateHint()
     }
 
     private fun toggleLabels() {
-        labels.visibility = if (labels.visibility == VISIBLE) GONE else VISIBLE
+        val show = labels.visibility != VISIBLE
+        labels.visibility = if (show) VISIBLE else GONE
+        controller.setFit(if (show) LABEL_FIT else 1f)
         updateButtons()
+    }
+
+    private fun updateHint() {
+        val show = mode == Mode.INTERACTION && boxWidth >= dp(HINT_MIN_WIDTH_DP)
+        hint.visibility = if (show) VISIBLE else GONE
     }
 
     private fun updateButtons() {
         val interacting = mode == Mode.INTERACTION
-        val labelsShown = labels.visibility == VISIBLE
-        setActive(interactionButton, interacting)
-        setActive(labelButton, labelsShown)
-        interactionButton.contentDescription =
-            context.getString(if (interacting) R.string.interaction_stop else R.string.interaction_start, title)
-        labelButton.contentDescription =
-            context.getString(if (labelsShown) R.string.labels_hide else R.string.labels_show, title)
-        closeButton.contentDescription = context.getString(R.string.close_model, title)
-        card.setStroke(dp(BORDER_DP), context.getColor(if (interacting) R.color.accent else R.color.card_border))
+        val frame = context.getColor(if (interacting) R.color.active else R.color.tray_bar)
+        frameStroke.setStroke(dp(FRAME_DP), frame)
+        bar.setBackgroundColor(frame)
+        style(interactionButton, on = interacting)
+        style(labelButton, on = labels.visibility == VISIBLE)
+        closeButton.imageTintList = color(R.color.ink)
     }
 
-    private fun setActive(button: ImageButton, active: Boolean) {
-        button.isActivated = active
-        val color = context.getColor(if (active) R.color.accent else R.color.text)
-        button.imageTintList = ColorStateList.valueOf(color)
+    private fun style(button: ToggleButtonView, on: Boolean) {
+        button.isEnabled = ready
+        button.on = on
+        button.shape.alpha = if (on) 255 else 0
+        button.imageTintList = color(
+            when {
+                !ready -> R.color.disabled
+                on -> R.color.white
+                else -> R.color.ink
+            },
+        )
     }
 
-    private fun toolbarButton(icon: Int, action: () -> Unit) = ImageButton(context).apply {
-        layoutParams = LinearLayout.LayoutParams(dp(BUTTON_DP), dp(BUTTON_DP))
-        background = RippleDrawable(ColorStateList.valueOf(RIPPLE_COLOR), null, null)
-        scaleType = ImageView.ScaleType.CENTER
-        setImageResource(icon)
-        setOnClickListener { action() }
+    private fun color(resource: Int) = ColorStateList.valueOf(context.getColor(resource))
+
+    private fun toolbarButton(icon: Int, toggle: Boolean, action: () -> Unit) =
+        ToggleButtonView(context, toggle).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(BAR_DP), dp(BAR_DP))
+            val inset = dp(4)
+            shape.alpha = 0
+            background = RippleDrawable(
+                ColorStateList.valueOf(RIPPLE_COLOR),
+                InsetDrawable(shape, inset),
+                InsetDrawable(roundedBox(-1, dp(8).toFloat()), inset),
+            )
+            setPadding(0, 0, 0, 0)
+            scaleType = ImageView.ScaleType.CENTER
+            setImageResource(icon)
+            setOnClickListener { action() }
+        }
+
+    /** An image button that tells accessibility services whether it is on. */
+    private inner class ToggleButtonView(context: Context, private val toggle: Boolean) : ImageButton(context) {
+        val shape = roundedBox(context.getColor(R.color.ink), dp(8).toFloat())
+        var on = false
+
+        override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+            super.onInitializeAccessibilityNodeInfo(info)
+            if (!toggle) return
+            info.className = "android.widget.ToggleButton"
+            info.isCheckable = true
+            @Suppress("DEPRECATION")
+            info.isChecked = on
+        }
+    }
+
+    /** A thin outline in the mat colour, so overlapping containers stay apart, then the frame. */
+    private fun frameDrawable(): LayerDrawable {
+        val outline = roundedBox(0, dp(RADIUS_DP)).apply {
+            setStroke(dp(OUTLINE_DP), context.getColor(R.color.mat))
+        }
+        frameStroke.cornerRadius = dp(RADIUS_DP) - dp(OUTLINE_DP)
+        return LayerDrawable(arrayOf(outline, frameStroke)).apply {
+            val inset = dp(OUTLINE_DP).toInt()
+            setLayerInset(1, inset, inset, inset, inset)
+        }
+    }
+
+    private fun dp(value: Float) = value * resources.displayMetrics.density
+
+    private fun GradientDrawable.setStroke(width: Float, color: Int) = setStroke(width.roundToInt(), color)
+
+    // --- Loading and failure ---
+
+    private fun showLoading() {
+        status.addView(text(context, 15f, fonts.semiBold, R.color.ink_soft).apply {
+            setText(R.string.loading)
+            gravity = Gravity.CENTER
+        }, LinearLayout.LayoutParams(MATCH, WRAP))
+    }
+
+    private fun showFailure() {
+        status.removeAllViews()
+        status.addView(text(context, 17f, fonts.semiBold, R.color.error).apply { setText(R.string.load_failed) })
+        status.addView(
+            text(context, 15f, fonts.medium).apply { setText(R.string.load_failed_help) },
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(4) },
+        )
     }
 
     // --- 3D surface ---
@@ -206,25 +314,26 @@ class ModelContainerView(
 
     /** Gives the TextureView the resolution to render at, which resizes its buffers to match. */
     private fun applyRenderSize() {
-        val size = min(areaSize(), MAX_RENDER_SIZE)
-        if (!closed && size != renderSize) {
-            renderSize = size
-            textureView.layoutParams = LayoutParams(size, size)
+        val width = viewportWidth()
+        val height = viewportHeight()
+        val scale = min(1f, MAX_RENDER_SIZE.toFloat() / max(width, height))
+        val targetWidth = (width * scale).roundToInt()
+        val targetHeight = (height * scale).roundToInt()
+        if (!closed && (targetWidth != renderWidth || targetHeight != renderHeight)) {
+            renderWidth = targetWidth
+            renderHeight = targetHeight
+            textureView.layoutParams = LayoutParams(targetWidth, targetHeight)
         }
         stretchImage()
     }
 
     private fun stretchImage() {
-        if (renderSize == 0) return
-        val scale = areaSize().toFloat() / renderSize
+        if (renderWidth == 0 || renderHeight == 0) return
         textureView.pivotX = 0f
         textureView.pivotY = 0f
-        textureView.scaleX = scale
-        textureView.scaleY = scale
+        textureView.scaleX = viewportWidth().toFloat() / renderWidth
+        textureView.scaleY = viewportHeight().toFloat() / renderHeight
     }
-
-    /** Side of the 3D area inside the border. */
-    private fun areaSize() = contentSize.roundToInt() - 2 * dp(BORDER_DP)
 
     override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) =
         controller.setSurface(texture, width, height)
@@ -248,32 +357,34 @@ class ModelContainerView(
 
     override fun onModelReady() {
         post {
-            spinner.visibility = GONE
-            textureView.alpha = 1f
+            ready = true
+            status.visibility = GONE
+            updateButtons()
         }
     }
 
     override fun onModelFailed() {
-        post {
-            spinner.visibility = GONE
-            addView(TextView(context).apply {
-                setText(R.string.load_failed)
-                setTextColor(context.getColor(R.color.text_muted))
-                gravity = Gravity.CENTER
-            }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply { topMargin = dp(TOOLBAR_DP) })
-        }
+        post { showFailure() }
     }
 
     override fun onFrameRendered(anchors: FloatArray) = labels.onFrameSubmitted(anchors)
 
     companion object {
-        const val TOOLBAR_DP = 48
+        const val MIN_WIDTH_DP = 158
+        const val MIN_HEIGHT_DP = 180
+        const val BAR_DP = 48
 
-        /** Just wide enough for the three buttons. */
-        const val MIN_SIZE_DP = 148
-        private const val BUTTON_DP = 48
-        private const val BORDER_DP = 2
-        private const val RIPPLE_COLOR = 0x40FFFFFF
+        /** Outline plus frame: everything inside starts this far from the edge. */
+        const val EDGE_DP = 4.5f
+        private const val OUTLINE_DP = 1.5f
+        private const val FRAME_DP = 3f
+        private const val RADIUS_DP = 12f
+        private const val TITLE_DP = 26
+        private const val HINT_MIN_WIDTH_DP = 230
+        private const val LABEL_FIT = 0.86f
+        private const val RIPPLE_COLOR = 0x330E2B28
+        private const val MATCH = LayoutParams.MATCH_PARENT
+        private const val WRAP = LayoutParams.WRAP_CONTENT
 
         /** Beyond this, extra pixels cost far more on an old GPU than they add in detail. */
         private const val MAX_RENDER_SIZE = 720
