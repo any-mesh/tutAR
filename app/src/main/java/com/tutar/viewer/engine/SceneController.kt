@@ -28,10 +28,10 @@ class SceneController(private val renderThread: RenderThread) {
 
     fun zoom(factor: Float) = updateOrbit { zoomBy(factor) }
 
-    fun setSurface(texture: SurfaceTexture, size: Int) = renderThread.post {
+    fun setSurface(texture: SurfaceTexture, width: Int, height: Int) = renderThread.post {
         val scene = scene
         if (scene != null) {
-            scene.setSurface(texture, size)
+            scene.setSurface(texture, width, height)
             renderThread.requestFrame()
         }
     }

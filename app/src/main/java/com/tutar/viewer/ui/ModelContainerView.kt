@@ -28,8 +28,9 @@ import kotlin.math.roundToInt
 /**
  * A model on the canvas: a fixed-height toolbar with three buttons above a square 3D area.
  *
- * Moving only changes the view's translation. While pinching, the last rendered image is stretched;
- * it is rendered again at the new size when the fingers lift.
+ * Moving only changes the view's translation. The TextureView is laid out at the render resolution
+ * and scaled to fill the 3D area, so while pinching the last image is simply stretched; it is
+ * rendered again at the new resolution when the fingers lift.
  */
 @SuppressLint("ViewConstructor")
 class ModelContainerView(
@@ -56,7 +57,7 @@ class ModelContainerView(
     private lateinit var bounds: ContainerBounds
     private var relativeX = 0f
     private var relativeY = 0f
-    private var renderedSize = 0
+    private var renderSize = 0
     private var closed = false
 
     private val interactionButton = toolbarButton(R.drawable.ic_rotate) { toggleInteraction() }
@@ -73,12 +74,12 @@ class ModelContainerView(
 
         val inset = dp(BORDER_DP)
         val content = FrameLayout(context).apply {
-            addView(textureView)
+            addView(textureView, LayoutParams(0, 0))
             addView(labels)
             addView(spinner, LayoutParams(dp(36), dp(36), Gravity.CENTER))
         }
         addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply {
-            setMargins(inset, dp(TOOLBAR_DP), inset, inset)
+            setMargins(inset, dp(TOOLBAR_DP), inset, 2 * inset)
         })
         addView(LinearLayout(context).apply {
             gravity = Gravity.CENTER
@@ -98,6 +99,7 @@ class ModelContainerView(
         setContentSize(bounds.clampSize(size))
         translationX = bounds.clampX(x, contentSize)
         translationY = bounds.clampY(y, contentSize)
+        applyRenderSize()
     }
 
     /** Remembers where the container is relative to the canvas, just before the canvas changes size. */
@@ -111,12 +113,16 @@ class ModelContainerView(
         setContentSize(bounds.clampSize(contentSize))
         translationX = bounds.absoluteX(relativeX, contentSize)
         translationY = bounds.absoluteY(relativeY, contentSize)
-        renderAtCurrentSize()
+        applyRenderSize()
     }
 
     private fun setContentSize(size: Float) {
         contentSize = size
-        val width = size.roundToInt()
+        applyContentSize()
+    }
+
+    private fun applyContentSize() {
+        val width = contentSize.roundToInt()
         val height = width + dp(TOOLBAR_DP)
         val params = layoutParams
         if (params == null) {
@@ -139,14 +145,18 @@ class ModelContainerView(
         val old = contentSize
         val new = bounds.clampSize(old * factor)
         // Grow and shrink around the centre.
-        place(bounds, translationX + (old - new) / 2, translationY + (old - new) / 2, new)
+        contentSize = new
+        applyContentSize()
+        translationX = bounds.clampX(translationX + (old - new) / 2, new)
+        translationY = bounds.clampY(translationY + (old - new) / 2, new)
+        stretchImage()
     }
 
     override fun rotateBy(dx: Float, dy: Float) = controller.rotate(dx / contentSize, dy / contentSize)
 
     override fun zoomBy(factor: Float) = controller.zoom(factor)
 
-    override fun onGestureEnd() = renderAtCurrentSize()
+    override fun onGestureEnd() = applyRenderSize()
 
     // --- Buttons ---
 
@@ -194,26 +204,37 @@ class ModelContainerView(
         renderThread.close(controller)
     }
 
-    private fun renderAtCurrentSize() {
-        val texture = textureView.surfaceTexture ?: return
-        val size = min(contentSize.roundToInt(), MAX_RENDER_SIZE)
-        if (closed || size == renderedSize) return
-        renderedSize = size
-        controller.setSurface(texture, size)
+    /** Gives the TextureView the resolution to render at, which resizes its buffers to match. */
+    private fun applyRenderSize() {
+        val size = min(areaSize(), MAX_RENDER_SIZE)
+        if (!closed && size != renderSize) {
+            renderSize = size
+            textureView.layoutParams = LayoutParams(size, size)
+        }
+        stretchImage()
     }
 
-    override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
-        renderedSize = 0
-        renderAtCurrentSize()
+    private fun stretchImage() {
+        if (renderSize == 0) return
+        val scale = areaSize().toFloat() / renderSize
+        textureView.pivotX = 0f
+        textureView.pivotY = 0f
+        textureView.scaleX = scale
+        textureView.scaleY = scale
     }
 
-    /** Resizing is handled when the gesture ends; until then the current image is stretched. */
-    override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) = Unit
+    /** Side of the 3D area inside the border. */
+    private fun areaSize() = contentSize.roundToInt() - 2 * dp(BORDER_DP)
+
+    override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) =
+        controller.setSurface(texture, width, height)
+
+    override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) =
+        controller.setSurface(texture, width, height)
 
     override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = labels.onFrameShown()
 
     override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
-        renderedSize = 0
         controller.releaseSurface(texture)
         // False: the render thread releases the texture when it is done with it.
         return false

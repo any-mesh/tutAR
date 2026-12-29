@@ -105,13 +105,17 @@ class ModelScene(
         needsRender = ready && swapChain != null
     }
 
-    fun setSurface(texture: SurfaceTexture, size: Int) {
+    /**
+     * [width] and [height] are the size the TextureView has given the texture's buffers. The buffer
+     * size is never set here: the view resets it on every layout, and a viewport that disagreed
+     * with it would draw the model off-centre.
+     */
+    fun setSurface(texture: SurfaceTexture, width: Int, height: Int) {
         // An EGL surface keeps the size it was created with, so a new size needs a new swap chain.
         clearSurface()
-        texture.setDefaultBufferSize(size, size)
         val surface = Surface(texture).also { this.surface = it }
         swapChain = engine.createSwapChain(surface)
-        view.viewport = Viewport(0, 0, size, size)
+        view.viewport = Viewport(0, 0, width, height)
         invalidate()
     }
 
